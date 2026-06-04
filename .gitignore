@@ -1,0 +1,32 @@
+# Dependencies
+node_modules/
+
+# Env / secrets
+.env
+.env.local
+.env.*.local
+
+# Build output
+dist/
+build/
+
+# User data (saved by app at runtime)
+backend/data/
+bot/data/
+
+# Logs
+*.log
+npm-debug.log*
+
+# Editor / IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Tooling
+.cache/
+coverage/
+.claude/
+
+# OS / misc
+Thumbs.db
