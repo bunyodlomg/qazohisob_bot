@@ -17,6 +17,9 @@ const FLUSH_DELAY_MS = Number(process.env.QAZA_FLUSH_DELAY_MS) || 400;
 // Per-user event history cap (calendar uses events; oldest are dropped first).
 const MAX_EVENTS_PER_USER = Number(process.env.QAZA_MAX_EVENTS) || 5000;
 
+const MAX_GOAL_PER_DAY = 1000;
+const MAX_GOAL_DAYS = 36_500;
+
 const empty = () => Object.fromEntries(ALL_KEYS.map((k) => [k, 0]));
 
 let state = { users: {} };
@@ -98,6 +101,59 @@ function daysBetween(fromIso, toIso) {
   return Math.max(0, Math.floor((b - a) / 86_400_000));
 }
 
+function shiftDays(iso, days) {
+  return new Date(Date.parse(iso + 'T00:00:00Z') + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Qazo prayers made up per day over the last 7 days (today last). */
+function lastWeek(rec, today) {
+  const days = Array.from({ length: 7 }, (_, i) => ({ date: shiftDays(today, i - 6), count: 0 }));
+  const byDate = new Map(days.map((d) => [d.date, d]));
+  for (const ev of rec.events ?? []) {
+    if (ev.type === 'completed' && byDate.has(ev.date)) byDate.get(ev.date).count += ev.delta;
+  }
+  for (const d of days) d.count = Math.max(0, d.count);
+  return days;
+}
+
+/**
+ * Goal is either { type: 'daily', perDay } or { type: 'date', targetDate }.
+ * Today's quota is computed from what was left this morning, so it does not
+ * shrink while the user is working through it.
+ */
+function shapeGoal(rec, remaining, today, week) {
+  const doneToday = week[6].count;
+  const out = { goal: null, week, pace: null };
+
+  const active = week.filter((d) => d.count > 0);
+  if (remaining > 0 && active.length) {
+    const span = daysBetween(active[0].date, today) + 1;
+    const perDay = week.reduce((a, d) => a + d.count, 0) / span;
+    out.pace = { perDay: Math.round(perDay * 10) / 10, finishDate: shiftDays(today, Math.min(MAX_GOAL_DAYS, Math.ceil(remaining / perDay))) };
+  }
+
+  const g = rec.goal;
+  if (!g) return out;
+  const morning = remaining + doneToday;
+  if (g.type === 'daily') {
+    const left = Math.max(0, remaining - Math.max(0, g.perDay - doneToday));
+    const daysLeft = Math.ceil(left / g.perDay);
+    out.goal = { type: 'daily', perDay: g.perDay, finishDate: shiftDays(today, daysLeft), daysLeft, overdue: false };
+  } else {
+    const daysLeft = daysBetween(today, g.targetDate);
+    const overdue = g.targetDate < today;
+    out.goal = {
+      type: 'date',
+      perDay: overdue ? morning : Math.ceil(morning / (daysLeft + 1)),
+      finishDate: g.targetDate,
+      daysLeft,
+      overdue,
+    };
+  }
+  out.goal.doneToday = doneToday;
+  return out;
+}
+
 function addYears(iso, years) {
   if (!iso) return null;
   const [y, m, d] = iso.split('-').map(Number);
@@ -157,6 +213,7 @@ function shape(rec) {
     remaining,
     totals,
     progress: totals.total > 0 ? totals.completed / totals.total : 0,
+    ...shapeGoal(rec, totals.remaining, today, lastWeek(rec, today)),
     today: {
       date: today,
       log: Object.fromEntries(DAILY_KEYS.map((k) => [k, todayLog[k] ?? null])),
@@ -237,6 +294,35 @@ export async function setSetup(tgUser, { birthDate, balighAge, prayingStartDate 
     delete rec.startDate;
     delete rec.endDate;
   }
+  touch(rec);
+  return shape(rec);
+}
+
+/** @param goal { type: 'daily', perDay } | { type: 'date', targetDate } | null to remove */
+export async function setGoal(tgUser, goal) {
+  await load();
+  let next = null;
+  if (goal?.type === 'daily') {
+    const perDay = Number(goal.perDay);
+    if (!Number.isInteger(perDay) || perDay < 1 || perDay > MAX_GOAL_PER_DAY) {
+      throw badRequest(`Kunlik maqsad 1 dan ${MAX_GOAL_PER_DAY} gacha bo'lishi kerak`);
+    }
+    next = { type: 'daily', perDay };
+  } else if (goal?.type === 'date') {
+    const { targetDate } = goal;
+    const today = todayInTashkent();
+    const valid = typeof targetDate === 'string' && ISO_DATE.test(targetDate)
+      && !Number.isNaN(Date.parse(targetDate + 'T00:00:00Z'));
+    if (!valid || targetDate <= today || daysBetween(today, targetDate) > MAX_GOAL_DAYS) {
+      throw badRequest("Tugash sanasi bugundan keyin bo'lishi kerak");
+    }
+    next = { type: 'date', targetDate };
+  } else if (goal !== null) {
+    throw badRequest("Maqsad noto'g'ri");
+  }
+  const rec = ensure(tgUser);
+  if (next) rec.goal = next;
+  else delete rec.goal;
   touch(rec);
   return shape(rec);
 }

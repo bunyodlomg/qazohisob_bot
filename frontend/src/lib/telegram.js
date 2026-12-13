@@ -79,7 +79,19 @@ function installHapticDelegation() {
   document.addEventListener('pointerdown', trigger, { passive: true, capture: true });
 }
 
+/** iOS ignores user-scalable=no in some webviews: block pinch and double-tap zoom. */
+function disableZoom() {
+  const stop = (e) => e.preventDefault();
+  for (const type of ['gesturestart', 'gesturechange', 'dblclick']) {
+    document.addEventListener(type, stop, { passive: false });
+  }
+  document.addEventListener('touchmove', (e) => {
+    if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+  }, { passive: false });
+}
+
 export function initTelegram() {
+  disableZoom();
   const wa = tg();
   applyTheme();
   if (wa) {

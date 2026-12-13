@@ -1,4 +1,5 @@
-import { NavLink, Navigate, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { NavLink, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { PrayerPage } from './pages/PrayerPage.jsx';
 import { QiblaPage } from './pages/QiblaPage.jsx';
 import { QazaPage } from './pages/QazaPage.jsx';
@@ -12,6 +13,9 @@ const TABS = [
 ];
 
 export function App() {
+  const { pathname } = useLocation();
+  useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+
   return (
     <div className="app">
       <main className="content">

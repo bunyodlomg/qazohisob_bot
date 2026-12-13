@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { qiblaBearing } from '../lib/prayer.js';
 import { hapticImpact, hapticNotify } from '../lib/telegram.js';
+import { getLocation } from '../lib/location.js';
 import { sfx } from '../lib/sound.js';
 import { getCompassStatus, requestCompass, subscribeCompass } from '../lib/compass.js';
 import { StarMark } from '../components/Icons.jsx';
@@ -22,15 +23,9 @@ export function QiblaPage() {
   const wasAlignedRef = useRef(false);
 
   useEffect(() => {
-    if (!('geolocation' in navigator)) {
-      setError('Geolokatsiya qo\'llab-quvvatlanmaydi');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => setBearing(qiblaBearing(pos.coords.latitude, pos.coords.longitude)),
-      (e) => setError(e.message || 'Joylashuv rad etildi'),
-      { enableHighAccuracy: true, timeout: 10000 },
-    );
+    getLocation()
+      .then((p) => setBearing(qiblaBearing(p.lat, p.lon)))
+      .catch((e) => setError(e.message));
   }, []);
 
   useEffect(() => {

@@ -7,6 +7,7 @@ import {
   getMe,
   reset,
   setDaily,
+  setGoal,
   setSetup,
 } from '../store/qazaStore.js';
 
@@ -25,6 +26,10 @@ qazaRouter.put('/me/setup', telegramAuth, async (req, res, next) => {
     }
     res.json(await setSetup(req.tgUser, { birthDate, balighAge, prayingStartDate }));
   } catch (e) { next(e); }
+});
+
+qazaRouter.put('/me/goal', telegramAuth, async (req, res, next) => {
+  try { res.json(await setGoal(req.tgUser, req.body?.goal ?? null)); } catch (e) { next(e); }
 });
 
 qazaRouter.post('/me/event', telegramAuth, async (req, res, next) => {

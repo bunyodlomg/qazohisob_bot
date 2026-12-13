@@ -78,6 +78,7 @@ export const api = {
   qazaMe: () => request('/api/qaza/me'),
   qazaSetup: ({ birthDate, balighAge, prayingStartDate }) =>
     request('/api/qaza/me/setup', json('PUT', { birthDate, balighAge, prayingStartDate })),
+  qazaGoal: (goal) => request('/api/qaza/me/goal', json('PUT', { goal })),
   qazaEvent: ({ prayer, type, count = 1, date }) =>
     request('/api/qaza/me/event', json('POST', { prayer, type, count, date })),
   qazaCalendar: (month) => request(`/api/qaza/me/calendar?month=${encodeURIComponent(month)}`),

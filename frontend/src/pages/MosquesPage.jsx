@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
+import { getLocation } from '../lib/location.js';
 
 function fmtDistance(m) {
   if (m < 1000) return `${m} m`;
@@ -45,25 +46,33 @@ export function MosquesPage() {
   const [radius, setRadius] = useState(3000);
   const [coords, setCoords] = useState(null);
 
-  useEffect(() => {
-    if (!('geolocation' in navigator)) {
-      setError('Geolokatsiya qo\'llab-quvvatlanmaydi');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => setCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
-      (e) => setError(e.message || "Joylashuv ruxsati rad etildi"),
-      { enableHighAccuracy: true, timeout: 10_000 },
-    );
-  }, []);
+  const [beyond, setBeyond] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (!coords) return;
+    let alive = true;
+    getLocation({ fresh: attempt > 0 })
+      .then((p) => { if (alive) setCoords({ lat: p.lat, lon: p.lon }); })
+      .catch((e) => { if (alive) setError(e.message); });
+    return () => { alive = false; };
+  }, [attempt]);
+
+  useEffect(() => {
+    if (!coords) return undefined;
+    let alive = true; // ignore answers for a radius the user already left
     setItems(null);
+    setError(null);
     api.mosques(coords.lat, coords.lon, radius)
-      .then((r) => setItems(r.items))
-      .catch((e) => setError(e.message));
+      .then((r) => { if (alive) { setItems(r.items); setBeyond(r.beyond); } })
+      .catch((e) => { if (alive) setError(e.message); });
+    return () => { alive = false; };
   }, [coords, radius]);
+
+  function retry() {
+    setError(null);
+    setCoords(null);
+    setAttempt((n) => n + 1);
+  }
 
   return (
     <div className="page">
@@ -90,7 +99,12 @@ export function MosquesPage() {
         ))}
       </div>
 
-      {error && <div className="alert">{error}</div>}
+      {error && (
+        <>
+          <div className="alert" role="alert">{error}</div>
+          <button className="btn" onClick={retry}>Qayta urinish</button>
+        </>
+      )}
       {!coords && !error && <div className="muted">Joylashuv aniqlanmoqda…</div>}
       {coords && !items && !error && (
         <>
@@ -101,7 +115,9 @@ export function MosquesPage() {
       )}
 
       {items && items.length > 0 && (
-        <div className="mosq-meta muted small">{items.length} ta masjid topildi</div>
+        <div className="mosq-meta muted small">
+          {beyond ? "Bu radiusda masjid topilmadi. Eng yaqinlari:" : `${items.length} ta masjid topildi`}
+        </div>
       )}
 
       {items && items.length === 0 && (
@@ -132,6 +148,7 @@ export function MosquesPage() {
           ))}
         </ul>
       )}
+      {items && <p className="footnote">Ma'lumot: © OpenStreetMap ishtirokchilari</p>}
     </div>
   );
 }

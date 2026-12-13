@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api.js';
 import { hapticImpact, hapticNotify } from '../lib/telegram.js';
 import { sfx } from '../lib/sound.js';
+import { formatDate, monthLabel, todayIso } from '../lib/dates.js';
+import { GoalCard } from '../components/GoalCard.jsx';
 import { Icon, StarMark } from '../components/Icons.jsx';
 
 const FIELDS = [
@@ -14,16 +16,6 @@ const FIELDS = [
 ];
 
 const PRAYER_LABEL = Object.fromEntries(FIELDS.map((f) => [f.key, f.label]));
-
-function todayIso() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date());
-}
-
-function monthLabel(monthIso) {
-  const [y, m] = monthIso.split('-').map(Number);
-  const d = new Date(Date.UTC(y, m - 1, 1));
-  return new Intl.DateTimeFormat('uz-UZ', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(d);
-}
 
 function shiftMonth(monthIso, delta) {
   const [y, m] = monthIso.split('-').map(Number);
@@ -105,6 +97,7 @@ export function QazaPage() {
 
       {isConfigured && !editSetup && (
         <>
+          <GoalCard stat={stat} onChange={(s) => { setStat(s); setError(null); }} />
           <div className="segmented">
             <button className={`segmented__btn ${tab === 'counter' ? 'is-active' : ''}`} onClick={() => setTab('counter')}>Hisob</button>
             <button className={`segmented__btn ${tab === 'calendar' ? 'is-active' : ''}`} onClick={() => setTab('calendar')}>Kalendar</button>
@@ -178,7 +171,7 @@ function SummaryCard({ stat, onEditSetup }) {
           <span className="summary__med">{stat.totals.completed.toLocaleString('uz-UZ')} / {stat.totals.total.toLocaleString('uz-UZ')}</span>
         </div>
         <div className="summary__dates muted small">
-          {computedStart ?? '—'} → {stat.setup.ongoing ? 'bugun' : computedEnd}
+          {formatDate(computedStart)} → {stat.setup.ongoing ? 'bugun' : formatDate(computedEnd)}
         </div>
         <button className="summary__edit" onClick={onEditSetup}><Icon name="edit" size={14} /> Sozlash</button>
       </div>
@@ -237,7 +230,7 @@ function SetupCard({ initial, onSaved, onCancel, canCancel }) {
 
       <label className="field">
         <span>Balog' yoshi</span>
-        <select className="input input--date" value={balighAge}
+        <select className="input" value={balighAge}
           onChange={(e) => setBalighAge(Number(e.target.value))}>
           <option value={9}>9 yosh</option>
           <option value={10}>10 yosh</option>
@@ -263,7 +256,7 @@ function SetupCard({ initial, onSaved, onCancel, canCancel }) {
         <div className="setup-preview">
           <div className="setup-preview__head">
             <span className="muted small">Hisob</span>
-            <span className="setup-preview__range">{preview.balighStart} → {preview.end}</span>
+            <span className="setup-preview__range">{formatDate(preview.balighStart)} → {formatDate(preview.end)}</span>
           </div>
           <div className="setup-preview__days">
             <b>{preview.days}</b> kun · <b>{(preview.days * 6).toLocaleString('uz-UZ')}</b> qazo
@@ -416,7 +409,7 @@ function CalendarTab() {
 
       {selected && (
         <div className="day-detail">
-          <div className="day-detail__head">{selected}</div>
+          <div className="day-detail__head">{formatDate(selected)}</div>
           {(!selectedEvents || selectedEvents.length === 0)
             ? <div className="muted small">Ushbu kunda yozuv yo'q</div>
             : <ul className="day-detail__list">
