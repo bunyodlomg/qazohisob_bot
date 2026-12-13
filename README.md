@@ -9,17 +9,20 @@ Telegram Mini App va bot — namoz vaqtlari, qibla, qazo hisobi va yaqin masjidl
 - 📊 **Qazo hisobi** — tug'ilgan sana + balog' yoshi + namoz boshlangan sanadan avtomatik qarz hisobi. Kunlik `+ / −` tugmalar, kalendar bo'yicha hodisalar, **tasdiqlash bilan tozalash**.
 - 📅 **Bugungi namozlar** — har bir vaqt uchun `o'qildim ✓ / qoldirdim ✗` togglelari, qoldirilganlari qazoga avtomatik qo'shiladi.
 - 🕌 **Yaqin masjidlar** — OpenStreetMap Overpass orqali atrofdagi masjidlar, masofa, "Yo'l ko'rsat" Google Maps tugmasi.
-- 🔔 **Avto namoz vaqtlari** — bot har kuni 00:05 Toshkent vaqtida obunachilarga namoz vaqtlarini yuboradi.
-- 🎨 **Modern UI** — light tema, indigo→violet aksent, glassmorphism, ovoz signali (Web Audio), Telegram Mini App fullscreen + haptika.
+- 🔔 **Avto namoz vaqtlari** — bot har kuni 00:05 Toshkent vaqtida obunachilarga namoz vaqtlarini ovozsiz yuboradi (server o'chib qolsa, ertalab 10:00 gacha yetkazadi; botni bloklaganlar avtomatik obunadan chiqariladi).
+- 🤖 **Bot menyusi** — bitta xabar ichida tahrirlanadigan ekranlar: keyingi namozgacha qolgan vaqt, bugungi jadval, sahifali shahar tanlash (islom.uz ro'yxati, 16 ta zaxira markaz).
+- 🎨 **"Zumrad va oltin" dizayn** — islomiy naqshli yashil-oltin uslub, Telegram temasiga qarab yorug' / qorong'i rejim, hijriy sana, jonli countdown, haptika va ovoz signali.
 
 ## 🏗 Tuzilish
 
 ```
 .
 ├── bot/         # grammY Telegram bot (long polling)
-│   ├── src/index.js          # buyruqlar + inline keyboards
-│   ├── src/subscribers.js    # JSON store
-│   └── src/scheduler.js      # kunlik digest
+│   ├── src/index.js          # buyruqlar + inline ekranlar
+│   ├── src/prayer.js         # adhan hisoblash + formatlash
+│   ├── src/regions.js        # viloyatlar (backend API + zaxira ro'yxat)
+│   ├── src/subscribers.js    # foydalanuvchi sozlamalari (JSON, debounced)
+│   └── src/scheduler.js      # kunlik digest (catch-up, 429 retry)
 │
 ├── backend/     # Express API + statik frontend
 │   ├── src/index.js
@@ -36,6 +39,7 @@ Telegram Mini App va bot — namoz vaqtlari, qibla, qazo hisobi va yaqin masjidl
     │   ├── compass.js        # singleton qibla manager
     │   ├── prayer.js         # adhan-js wrapper
     │   └── api.js
+    ├── src/components/Icons.jsx
     └── src/pages/{Prayer,Qibla,Qaza,Mosques}Page.jsx
 ```
 
@@ -46,8 +50,8 @@ Telegram Mini App va bot — namoz vaqtlari, qibla, qazo hisobi va yaqin masjidl
 npm install
 
 # 2. .env fayllar
-cp backend/.env.example backend/.env   # BOT_TOKEN, PORT, NAMOZ_API_BASE
-cp bot/.env.example bot/.env           # BOT_TOKEN, WEBAPP_URL
+cp backend/.env.example backend/.env   # BOT_TOKEN, PORT, CORS_ORIGIN
+cp bot/.env.example bot/.env           # BOT_TOKEN, WEBAPP_URL, API_BASE
 cp frontend/.env.example frontend/.env # VITE_API_BASE
 
 # 3. Frontendni build qilish (backend buni statik xizmat qiladi)
@@ -74,11 +78,28 @@ cloudflared tunnel --url http://localhost:3000
 
 So'ng `bot/.env`'da `WEBAPP_URL=<public-url>` qo'ying va botni qayta yoqing.
 
+## 🤖 Bot buyruqlari
+
+`/start` menyu · `/namoz` bugungi vaqtlar · `/shahar` shaharni tanlash · `/obuna` kunlik xabar · `/qazo` `/qibla` `/masjid` Mini App bo'limlari · `/help`
+
+## ⚙️ Qo'shimcha sozlamalar (ixtiyoriy)
+
+| O'zgaruvchi | Qayerda | Standart | Tavsif |
+|---|---|---|---|
+| `INITDATA_MAX_AGE_SECONDS` | backend | `86400` | initData eskirish muddati (`0` — tekshirmaslik) |
+| `QAZA_DATA_FILE` | backend | `data/qaza.json` | Qazo ma'lumotlari fayli |
+| `QAZA_FLUSH_DELAY_MS` | backend | `400` | Diskka yozishni birlashtirish kechikishi |
+| `QAZA_MAX_EVENTS` | backend | `5000` | Har foydalanuvchi uchun hodisalar chegarasi |
+| `API_BASE` | bot | `http://127.0.0.1:3000` | Viloyatlar ro'yxati uchun backend manzili |
+| `BOT_DATA_FILE` | bot | `data/subscribers.json` | Bot foydalanuvchilari fayli |
+| `DIGEST_HOUR` / `DIGEST_MINUTE` | bot | `0` / `5` | Kunlik xabar vaqti (Toshkent) |
+| `DIGEST_CATCHUP_UNTIL_HOUR` | bot | `10` | O'tkazib yuborilgan xabarni shu soatgacha yuborish |
+
 ## 🤖 BotFather sozlamasi
 
 1. `/newbot` → bot yarating, tokenni `backend/.env` + `bot/.env`'ga qo'ying
 2. `/setdomain` → frontend deploy qilingan domen
-3. Menu Button avtomatik ro'yxatga olinadi (kod ichida `setChatMenuButton`)
+3. Menu Button va buyruqlar ro'yxati bot ishga tushganda avtomatik o'rnatiladi (`WEBAPP_URL` bo'lsa)
 
 ## 📡 API endpointlari
 
@@ -94,7 +115,7 @@ So'ng `bot/.env`'da `WEBAPP_URL=<public-url>` qo'ying va botni qayta yoqing.
 | `GET /api/qaza/me/calendar?month=YYYY-MM` | oy hodisalari |
 | `POST /api/qaza/me/reset` | Hisobni tozalash (setup saqlanadi) |
 
-Telegram `initData` HMAC tekshiruvi `X-Telegram-Init-Data` header orqali.
+Telegram `initData` HMAC tekshiruvi `X-Telegram-Init-Data` header orqali (`timingSafeEqual` + `auth_date` muddati).
 
 ## 🛠 Texnologiyalar
 

@@ -5,7 +5,18 @@ const ENDPOINTS = [
 ];
 const TTL_MS = 30 * 60 * 1000; // 30 min cache
 
-const cache = new Map(); // key -> { value, expiresAt }
+const MAX_CACHE_ENTRIES = 500;
+
+const cache = new Map();    // key -> { value, expiresAt }
+const inFlight = new Map(); // key -> Promise (dedupes concurrent identical queries)
+
+function remember(key, value) {
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    // Map keeps insertion order: drop the oldest entry.
+    cache.delete(cache.keys().next().value);
+  }
+  cache.set(key, { value, expiresAt: Date.now() + TTL_MS });
+}
 
 function haversine(lat1, lon1, lat2, lon2) {
   const R = 6371000;
@@ -51,9 +62,30 @@ async function queryOverpass(query) {
 export async function nearbyMosques(lat, lon, radiusM = 3000) {
   const key = `${lat.toFixed(2)}:${lon.toFixed(2)}:${radiusM}`;
   const hit = cache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.value;
+  if (hit && hit.expiresAt > Date.now()) return withDistance(hit.value, lat, lon, radiusM);
 
-  const q = `[out:json][timeout:35];(node["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusM},${lat},${lon});way["amenity"="place_of_worship"]["religion"="muslim"](around:${radiusM},${lat},${lon}););out center 100 tags;`;
+  if (!inFlight.has(key)) {
+    // Query around the rounded grid point so cached results are shared fairly.
+    const p = fetchMosques(Number(lat.toFixed(2)), Number(lon.toFixed(2)), radiusM)
+      .then((items) => { remember(key, items); return items; })
+      .finally(() => inFlight.delete(key));
+    inFlight.set(key, p);
+  }
+  return withDistance(await inFlight.get(key), lat, lon, radiusM);
+}
+
+/** Distances are always computed from the caller's exact position. */
+function withDistance(items, lat, lon, radiusM) {
+  return items
+    .map((m) => ({ ...m, distance: haversine(lat, lon, m.lat, m.lon) }))
+    .filter((m) => m.distance <= radiusM)
+    .sort((a, b) => a.distance - b.distance);
+}
+
+async function fetchMosques(lat, lon, radiusM) {
+  // Slightly larger radius compensates for rounding the centre (~1.1 km max shift).
+  const searchRadius = radiusM + 800;
+  const q = `[out:json][timeout:35];(node["amenity"="place_of_worship"]["religion"="muslim"](around:${searchRadius},${lat},${lon});way["amenity"="place_of_worship"]["religion"="muslim"](around:${searchRadius},${lat},${lon}););out center 100 tags;`;
 
   const data = await queryOverpass(q);
   const items = (data.elements ?? []).map((el) => {
@@ -68,7 +100,6 @@ export async function nearbyMosques(lat, lon, radiusM = 3000) {
       address: addr || null,
       lat: c.lat,
       lon: c.lon,
-      distance: haversine(lat, lon, c.lat, c.lon),
       tags: {
         denomination: t.denomination ?? null,
         wikidata: t.wikidata ?? null,
@@ -78,7 +109,5 @@ export async function nearbyMosques(lat, lon, radiusM = 3000) {
     };
   }).filter(Boolean);
 
-  items.sort((a, b) => a.distance - b.distance);
-  cache.set(key, { value: items, expiresAt: Date.now() + TTL_MS });
   return items;
 }

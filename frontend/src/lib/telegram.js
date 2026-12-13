@@ -1,13 +1,29 @@
 export function tg() { return window.Telegram?.WebApp; }
 
+const THEME_COLORS = {
+  light: { header: '#0b3d2e', bg: '#f5f1e6', bottom: '#fffdf7' },
+  dark:  { header: '#06140f', bg: '#071510', bottom: '#0b1d16' },
+};
+
+function currentScheme() {
+  const wa = tg();
+  if (wa?.colorScheme === 'dark' || wa?.colorScheme === 'light') return wa.colorScheme;
+  try {
+    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  } catch { return 'light'; }
+}
+
+/** Follows Telegram's light/dark mode (or the OS setting outside Telegram). */
 function applyTheme() {
   const wa = tg();
-  // App is light-mode by design. Telegram's reported colorScheme is ignored.
-  document.documentElement.dataset.theme = 'light';
+  const scheme = currentScheme();
+  document.documentElement.dataset.theme = scheme;
+  const c = THEME_COLORS[scheme];
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c.header);
   try {
-    wa?.setHeaderColor?.('#ffffff');
-    wa?.setBackgroundColor?.('#f5f7fb');
-    wa?.setBottomBarColor?.('#ffffff');
+    wa?.setHeaderColor?.(c.header);
+    wa?.setBackgroundColor?.(c.bg);
+    wa?.setBottomBarColor?.(c.bottom);
   } catch {}
 }
 
@@ -55,7 +71,7 @@ function installHapticDelegation() {
   const trigger = (e) => {
     const t = e.target;
     if (!t) return;
-    const el = t.closest('button, .tab, .cal-cell, .chip-tag, .mosq-chip, .segmented__btn, .icon-btn, .day-btn, .big-chip, .qz-btn, .chip, select, [data-haptic]');
+    const el = t.closest('button, .tab, select, [data-haptic]');
     if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return;
     hapticImpact('light');
     sfxRef?.tap?.();
@@ -73,6 +89,8 @@ export function initTelegram() {
     try { wa.disableVerticalSwipes?.(); } catch {}
     try { wa.lockOrientation?.(); } catch {}
     wa.onEvent?.('themeChanged', applyTheme);
+  } else {
+    try { window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener('change', applyTheme); } catch {}
   }
   installHapticDelegation();
 }

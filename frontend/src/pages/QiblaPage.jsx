@@ -3,6 +3,7 @@ import { qiblaBearing } from '../lib/prayer.js';
 import { hapticImpact, hapticNotify } from '../lib/telegram.js';
 import { sfx } from '../lib/sound.js';
 import { getCompassStatus, requestCompass, subscribeCompass } from '../lib/compass.js';
+import { StarMark } from '../components/Icons.jsx';
 
 const ALIGN_THRESHOLD = 4;
 
@@ -65,13 +66,21 @@ export function QiblaPage() {
 
   return (
     <div className={`page qibla-page ${aligned ? 'qibla-page--aligned' : ''}`}>
+      <header className="page-head">
+        <div>
+          <div className="page-head__eyebrow">Ka'ba yo'nalishi</div>
+          <h1 className="page-head__title">Qibla</h1>
+        </div>
+        {bearing != null && <span className="pill pill--gold">{Math.round(bearing)}°</span>}
+      </header>
+
       {error && <div className="alert">{error}</div>}
 
       <div className="qibla-stage">
         <div className="qibla-rose">
-          {['N', 'E', 'S', 'W'].map((dir, i) => (
+          {['Sh', 'Shq', 'J', "G'"].map((dir, i) => (
             <div key={dir} className="qibla-rose__cardinal"
-              style={{ transform: `rotate(${i * 90 + (heading || 0)}deg) translateY(-118px) rotate(${-(i * 90 + (heading || 0))}deg)` }}>
+              style={{ transform: `translate(-50%, -50%) rotate(${i * 90 - (heading || 0)}deg) translateY(-118px) rotate(${-(i * 90 - (heading || 0))}deg)` }}>
               {dir}
             </div>
           ))}
@@ -79,8 +88,9 @@ export function QiblaPage() {
             className="qibla-needle"
             style={{ transform: `translate(-50%, -100%) rotate(${rotation}deg)`, transformOrigin: '50% 100%' }}
           />
+          <div className="qibla-ticks" aria-hidden />
           <div className="qibla-center">
-            <div className="qibla-kaaba">🕋</div>
+            <StarMark size={34} className="qibla-kaaba" />
           </div>
         </div>
 
@@ -99,6 +109,7 @@ export function QiblaPage() {
       {needsPerm && (
         <button className="btn btn--lg" onClick={handleEnable}>Kompasni yoqish</button>
       )}
+      <p className="footnote">Telefonni tekis ushlang va metall buyumlardan uzoqroq turing. Yo'nalish topilganda telefon tebranadi.</p>
     </div>
   );
 }
