@@ -1,51 +1,100 @@
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_FILE = path.resolve(__dirname, '../../data/qaza.json');
+const DATA_FILE = process.env.QAZA_DATA_FILE
+  ? path.resolve(process.env.QAZA_DATA_FILE)
+  : path.resolve(__dirname, '../../data/qaza.json');
 
 const ALL_KEYS = ['bomdod', 'peshin', 'asr', 'shom', 'xufton', 'vitr'];
 const DAILY_KEYS = ['bomdod', 'peshin', 'asr', 'shom', 'xufton'];
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+// Writes are coalesced: many mutations within this window become one disk write.
+const FLUSH_DELAY_MS = Number(process.env.QAZA_FLUSH_DELAY_MS) || 400;
+// Per-user event history cap (calendar uses events; oldest are dropped first).
+const MAX_EVENTS_PER_USER = Number(process.env.QAZA_MAX_EVENTS) || 5000;
+
 const empty = () => Object.fromEntries(ALL_KEYS.map((k) => [k, 0]));
 
 let state = { users: {} };
-let writeLock = Promise.resolve();
-let loaded = false;
+let loadPromise = null;
+let dirty = false;
+let flushTimer = null;
+let flushing = Promise.resolve();
 
-async function load() {
-  if (loaded) return;
-  try {
-    const raw = await fs.readFile(DATA_FILE, 'utf8');
-    state = JSON.parse(raw);
-    if (!state.users) state.users = {};
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-    await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
-  }
-  loaded = true;
+function load() {
+  loadPromise ??= (async () => {
+    try {
+      const raw = await fs.readFile(DATA_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      state = parsed && typeof parsed === 'object' ? parsed : { users: {} };
+      if (!state.users || typeof state.users !== 'object') state.users = {};
+    } catch (e) {
+      if (e.code !== 'ENOENT') { loadPromise = null; throw e; }
+      await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
+    }
+  })();
+  return loadPromise;
 }
 
-async function persist() {
+async function writeNow() {
+  if (!dirty) return;
+  dirty = false;
+  const snapshot = JSON.stringify(state);
   await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
-  const tmp = `${DATA_FILE}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(state, null, 2));
-  await fs.rename(tmp, DATA_FILE);
+  const tmp = `${DATA_FILE}.${process.pid}.tmp`;
+  try {
+    await fs.writeFile(tmp, snapshot);
+    await fs.rename(tmp, DATA_FILE);
+  } catch (e) {
+    dirty = true; // retry on next flush
+    throw e;
+  }
 }
 
-async function withLock(fn) {
-  const next = writeLock.then(fn, fn);
-  writeLock = next.then(() => undefined, () => undefined);
-  return next;
+function scheduleFlush() {
+  dirty = true;
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flushing = flushing
+      .then(writeNow)
+      .catch((e) => console.error('qazaStore flush failed:', e.message));
+  }, FLUSH_DELAY_MS);
 }
 
+/** Await all pending writes (used on graceful shutdown). */
+export async function flush() {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  flushing = flushing
+    .then(writeNow)
+    .catch((e) => console.error('qazaStore flush failed:', e.message));
+  await flushing;
+}
+
+/** Last-resort synchronous write for process exit. */
+export function flushSync() {
+  if (!dirty) return;
+  try {
+    fsSync.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+    fsSync.writeFileSync(DATA_FILE, JSON.stringify(state));
+    dirty = false;
+  } catch (e) {
+    console.error('qazaStore flushSync failed:', e.message);
+  }
+}
+
+const tashkentDateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' });
 function todayInTashkent() {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tashkent' }).format(new Date());
+  return tashkentDateFmt.format(new Date());
 }
 
 function daysBetween(fromIso, toIso) {
-  const a = new Date(fromIso + 'T00:00:00Z').getTime();
-  const b = new Date(toIso + 'T00:00:00Z').getTime();
+  const a = Date.parse(fromIso + 'T00:00:00Z');
+  const b = Date.parse(toIso + 'T00:00:00Z');
   return Math.max(0, Math.floor((b - a) / 86_400_000));
 }
 
@@ -57,7 +106,7 @@ function addYears(iso, years) {
 
 function computeStartEnd(rec) {
   let start = null;
-  let end = rec.prayingStartDate ?? rec.endDate ?? todayInTashkent();
+  const end = rec.prayingStartDate ?? rec.endDate ?? todayInTashkent();
   if (rec.birthDate) {
     const age = Number.isFinite(rec.balighAge) ? rec.balighAge : 12;
     start = addYears(rec.birthDate, age);
@@ -67,33 +116,27 @@ function computeStartEnd(rec) {
   return { start, end };
 }
 
-function computeBase(rec) {
-  const { start, end } = computeStartEnd(rec);
-  if (!start || start >= end) return empty();
-  const days = daysBetween(start, end);
-  return Object.fromEntries(ALL_KEYS.map((k) => [k, days]));
-}
-
 function shape(rec) {
-  const base = computeBase(rec);
   const { start, end } = computeStartEnd(rec);
+  const days = start && start < end ? daysBetween(start, end) : 0;
   const missed = { ...empty(), ...(rec.missed ?? {}) };
   const completed = { ...empty(), ...(rec.completed ?? {}) };
   const today = todayInTashkent();
-  const todayLog = (rec.dailyLog ?? {})[today] ?? {};
+  const todayLog = rec.dailyLog?.[today] ?? {};
 
-  const total = {}; const remaining = {};
+  const base = {}; const total = {}; const remaining = {};
+  const totals = { base: 0, missed: 0, total: 0, completed: 0, remaining: 0 };
   for (const k of ALL_KEYS) {
-    total[k] = base[k] + missed[k];
+    base[k] = days;
+    total[k] = days + missed[k];
     remaining[k] = Math.max(0, total[k] - completed[k]);
+    totals.base += base[k];
+    totals.missed += missed[k];
+    totals.total += total[k];
+    totals.completed += completed[k];
+    totals.remaining += remaining[k];
   }
-  const totals = {
-    base: Object.values(base).reduce((a, b) => a + b, 0),
-    missed: Object.values(missed).reduce((a, b) => a + b, 0),
-    total: Object.values(total).reduce((a, b) => a + b, 0),
-    completed: Object.values(completed).reduce((a, b) => a + b, 0),
-    remaining: Object.values(remaining).reduce((a, b) => a + b, 0),
-  };
+
   return {
     user: { telegramId: rec.telegramId, firstName: rec.firstName, username: rec.username },
     setup: {
@@ -120,62 +163,81 @@ function shape(rec) {
     },
     updatedAt: rec.updatedAt,
     createdAt: rec.createdAt,
-    eventCount: (rec.events ?? []).length,
+    eventCount: rec.events?.length ?? 0,
   };
 }
 
+/** Returns the user's record; marks the store dirty only when something changed. */
 function ensure(tgUser) {
   const id = String(tgUser.id);
-  if (!state.users[id]) {
-    state.users[id] = {
+  let rec = state.users[id];
+  if (!rec) {
+    const now = new Date().toISOString();
+    rec = state.users[id] = {
       telegramId: tgUser.id,
       firstName: tgUser.first_name,
       username: tgUser.username,
-      startDate: null,
-      endDate: null,
       missed: empty(),
       completed: empty(),
       events: [],
       dailyLog: {},
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+      createdAt: now,
+      updatedAt: now,
     };
-  } else {
-    // Migrate older records that used `initial` instead of `missed`.
-    const rec = state.users[id];
-    if (rec.initial && !rec.missed) {
-      rec.missed = rec.initial;
-      delete rec.initial;
-    }
-    if (!Array.isArray(rec.events)) rec.events = [];
-    if (!rec.dailyLog || typeof rec.dailyLog !== 'object') rec.dailyLog = {};
-    rec.firstName = tgUser.first_name ?? rec.firstName;
-    rec.username = tgUser.username ?? rec.username;
+    scheduleFlush();
+    return rec;
   }
-  return state.users[id];
+
+  let changed = false;
+  // Migrate older records that used `initial` instead of `missed`.
+  if (rec.initial && !rec.missed) { rec.missed = rec.initial; delete rec.initial; changed = true; }
+  if (!rec.missed) { rec.missed = empty(); changed = true; }
+  if (!rec.completed) { rec.completed = empty(); changed = true; }
+  if (!Array.isArray(rec.events)) { rec.events = []; changed = true; }
+  if (!rec.dailyLog || typeof rec.dailyLog !== 'object') { rec.dailyLog = {}; changed = true; }
+  if (tgUser.first_name && tgUser.first_name !== rec.firstName) { rec.firstName = tgUser.first_name; changed = true; }
+  if (tgUser.username && tgUser.username !== rec.username) { rec.username = tgUser.username; changed = true; }
+  if (changed) scheduleFlush();
+  return rec;
+}
+
+function touch(rec) {
+  if (rec.events.length > MAX_EVENTS_PER_USER) {
+    rec.events.splice(0, rec.events.length - MAX_EVENTS_PER_USER);
+  }
+  rec.updatedAt = new Date().toISOString();
+  scheduleFlush();
+}
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400 });
 }
 
 export async function getMe(tgUser) {
   await load();
-  const rec = ensure(tgUser);
-  await withLock(persist);
-  return shape(rec);
+  return shape(ensure(tgUser));
 }
 
 export async function setSetup(tgUser, { birthDate, balighAge, prayingStartDate }) {
   await load();
+  const today = todayInTashkent();
+  if (birthDate && birthDate > today) throw badRequest("Tug'ilgan sana kelajakda bo'lishi mumkin emas");
+  if (prayingStartDate && prayingStartDate > today) throw badRequest("Boshlanish sanasi kelajakda bo'lishi mumkin emas");
+  if (birthDate && prayingStartDate && prayingStartDate < birthDate) {
+    throw badRequest("Boshlanish sanasi tug'ilgan sanadan oldin bo'lishi mumkin emas");
+  }
+
   const rec = ensure(tgUser);
   rec.birthDate = birthDate || null;
   const ageNum = Number(balighAge);
-  rec.balighAge = Number.isFinite(ageNum) && ageNum > 0 ? Math.trunc(ageNum) : 12;
+  rec.balighAge = Number.isFinite(ageNum) && ageNum >= 7 && ageNum <= 18 ? Math.trunc(ageNum) : 12;
   rec.prayingStartDate = prayingStartDate || null;
-  // Clear legacy fields once new setup is saved
   if (rec.birthDate) {
+    // Clear legacy fields once the new setup is saved
     delete rec.startDate;
     delete rec.endDate;
   }
-  rec.updatedAt = new Date().toISOString();
-  await withLock(persist);
+  touch(rec);
   return shape(rec);
 }
 
@@ -187,79 +249,85 @@ export async function setSetup(tgUser, { birthDate, balighAge, prayingStartDate 
  */
 export async function addEvent(tgUser, { prayer, type, count = 1, date }) {
   await load();
-  if (!ALL_KEYS.includes(prayer)) throw Object.assign(new Error('Bad prayer'), { status: 400 });
-  if (!['completed', 'missed'].includes(type)) throw Object.assign(new Error('Bad type'), { status: 400 });
+  if (!ALL_KEYS.includes(prayer)) throw badRequest('Bad prayer');
+  if (!['completed', 'missed'].includes(type)) throw badRequest('Bad type');
   const rec = ensure(tgUser);
-  const d = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayInTashkent();
+  const d = date && ISO_DATE.test(date) ? date : todayInTashkent();
 
-  const delta = Math.trunc(count);
-  if (delta === 0) return shape(rec);
+  const requested = Math.max(-1000, Math.min(1000, Math.trunc(count)));
+  if (!requested) return shape(rec);
 
+  let applied;
   if (type === 'completed') {
-    const next = (rec.completed[prayer] ?? 0) + delta;
-    const shaped = shape(rec);
-    const maxAllowed = shaped.total[prayer]; // can't exceed total
-    rec.completed[prayer] = Math.max(0, Math.min(maxAllowed, next));
+    const prev = rec.completed[prayer] ?? 0;
+    const maxAllowed = shape(rec).total[prayer]; // can't exceed total
+    const next = Math.max(0, Math.min(maxAllowed, prev + requested));
+    applied = next - prev;
+    rec.completed[prayer] = next;
   } else {
-    rec.missed[prayer] = Math.max(0, (rec.missed[prayer] ?? 0) + delta);
+    const prev = rec.missed[prayer] ?? 0;
+    const next = Math.max(0, prev + requested);
+    applied = next - prev;
+    rec.missed[prayer] = next;
   }
+  if (!applied) return shape(rec);
 
-  rec.events.push({ date: d, prayer, type, delta, at: new Date().toISOString() });
-  rec.updatedAt = new Date().toISOString();
-  await withLock(persist);
+  rec.events.push({ date: d, prayer, type, delta: applied, at: new Date().toISOString() });
+  touch(rec);
   return shape(rec);
 }
 
 export async function getCalendar(tgUser, monthIso) {
   await load();
   const rec = ensure(tgUser);
-  const match = /^(\d{4})-(\d{2})$/.exec(monthIso ?? '');
-  const today = todayInTashkent();
-  const month = match ? monthIso : today.slice(0, 7);
-  const byDate = {};
+  const month = /^\d{4}-\d{2}$/.test(monthIso ?? '') ? monthIso : todayInTashkent().slice(0, 7);
+  const events = {};
   for (const ev of rec.events) {
-    if (!ev.date.startsWith(month)) continue;
-    (byDate[ev.date] ??= []).push(ev);
+    if (!ev.date?.startsWith(month)) continue;
+    (events[ev.date] ??= []).push(ev);
   }
-  // Also include daily log snapshot per day so the calendar can show current state.
   const daily = {};
-  for (const [d, entries] of Object.entries(rec.dailyLog ?? {})) {
+  for (const [d, entries] of Object.entries(rec.dailyLog)) {
     if (d.startsWith(month)) daily[d] = entries;
   }
-  return { month, events: byDate, daily };
+  return { month, events, daily };
 }
 
 /**
- * Set today's prayer status. status = 'prayed' | 'missed' | null.
+ * Set a day's prayer status. status = 'prayed' | 'missed' | null.
  * - 'missed' increments the qaza missed counter.
  * - Switching off 'missed' decrements it.
  * - 'prayed' has no effect on the qaza counter.
  */
 export async function setDaily(tgUser, { date, prayer, status }) {
   await load();
-  if (!DAILY_KEYS.includes(prayer)) throw Object.assign(new Error('Bad prayer'), { status: 400 });
-  if (![null, 'prayed', 'missed'].includes(status)) throw Object.assign(new Error('Bad status'), { status: 400 });
+  if (!DAILY_KEYS.includes(prayer)) throw badRequest('Bad prayer');
+  if (![null, 'prayed', 'missed'].includes(status)) throw badRequest('Bad status');
   const rec = ensure(tgUser);
-  const d = date && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : todayInTashkent();
+  const today = todayInTashkent();
+  const d = date && ISO_DATE.test(date) && date <= today ? date : today;
 
-  rec.dailyLog[d] ??= {};
-  const prev = rec.dailyLog[d][prayer] ?? null;
+  const dayLog = rec.dailyLog[d] ?? {};
+  const prev = dayLog[prayer] ?? null;
   if (prev === status) return shape(rec);
 
   if (prev === 'missed') rec.missed[prayer] = Math.max(0, (rec.missed[prayer] ?? 0) - 1);
   if (status === 'missed') rec.missed[prayer] = (rec.missed[prayer] ?? 0) + 1;
 
-  if (status === null) delete rec.dailyLog[d][prayer];
-  else rec.dailyLog[d][prayer] = status;
-  if (Object.keys(rec.dailyLog[d]).length === 0) delete rec.dailyLog[d];
+  if (status === null) delete dayLog[prayer];
+  else dayLog[prayer] = status;
+  if (Object.keys(dayLog).length) rec.dailyLog[d] = dayLog;
+  else delete rec.dailyLog[d];
 
   rec.events.push({
-    date: d, prayer, type: status ?? prev,
+    date: d,
+    prayer,
+    type: status ?? prev,
     delta: status === null ? -1 : 1,
+    source: 'daily',
     at: new Date().toISOString(),
   });
-  rec.updatedAt = new Date().toISOString();
-  await withLock(persist);
+  touch(rec);
   return shape(rec);
 }
 
@@ -270,8 +338,7 @@ export async function reset(tgUser) {
   rec.completed = empty();
   rec.events = [];
   rec.dailyLog = {};
-  rec.updatedAt = new Date().toISOString();
-  await withLock(persist);
+  touch(rec);
   return shape(rec);
 }
 

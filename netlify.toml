@@ -1,0 +1,29 @@
+# Netlify: Qazo Hisob Mini App (frontend)
+# Repo'ni Netlify'ga ulaganda boshqa sozlama kerak emas — hammasi shu faylda.
+
+[build]
+  command = "npm run build:frontend"
+  publish = "frontend/dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+  # Bo'sh: Mini App API'ga o'z domeni orqali /api bilan murojaat qiladi (pastdagi proksi).
+  VITE_API_BASE = ""
+
+# /api so'rovlari VPS'dagi backend'ga yo'naltiriladi (deploy/vps-install.sh o'rnatadi).
+# Server manzili boshqa bo'lsa, shu qatorni o'zgartiring.
+[[redirects]]
+  from = "/api/*"
+  to = "https://qazo-api.45-138-158-60.sslip.io/api/:splat"
+  status = 200
+  force = true
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "no-cache"
