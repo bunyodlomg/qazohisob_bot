@@ -4,7 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { getAll, unsubscribe } from './subscribers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STATE_FILE = path.resolve(__dirname, '../data/scheduler.json');
+const STATE_FILE = process.env.SCHEDULER_STATE_FILE
+  ? path.resolve(process.env.SCHEDULER_STATE_FILE)
+  : process.env.BOT_DATA_FILE
+    ? path.join(path.dirname(path.resolve(process.env.BOT_DATA_FILE)), 'scheduler.json')
+    : path.resolve(__dirname, '../data/scheduler.json');
 
 const TZ = 'Asia/Tashkent';
 const SEND_HOUR = Number(process.env.DIGEST_HOUR ?? 0);

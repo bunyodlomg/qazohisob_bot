@@ -54,7 +54,9 @@ app.use((err, _req, res, _next) => {
 });
 
 const port = Number(process.env.PORT ?? 3000);
-const server = app.listen(port, () => console.log(`API listening on :${port}`));
+// HOST=127.0.0.1 keeps the API private behind a reverse proxy (nginx).
+const host = process.env.HOST || undefined;
+const server = app.listen(port, host, () => console.log(`API listening on ${host ?? '*'}:${port}`));
 
 let shuttingDown = false;
 async function shutdown(signal) {
