@@ -78,6 +78,22 @@ cloudflared tunnel --url http://localhost:3000
 
 So'ng `bot/.env`'da `WEBAPP_URL=<public-url>` qo'ying va botni qayta yoqing.
 
+## 🚢 Production: VPS + Netlify
+
+**1. VPS (backend + bot).** Serverga SSH orqali kiring va:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/bunyodlomg/qazohisob_bot/main/deploy/vps-install.sh -o /tmp/qazo-install.sh
+sudo bash /tmp/qazo-install.sh --check   # faqat tekshiradi, hech narsani o'zgartirmaydi
+sudo bash /tmp/qazo-install.sh           # o'rnatadi (BOT_TOKEN'ni serverning o'zida so'raydi)
+```
+
+Skript boshqa loyihalarga tegmaydi: `/opt/qazohisob` papkasi, `qazohisob` foydalanuvchisi, o'z Node.js'i, `qazohisob-backend` va `qazohisob-bot` systemd xizmatlari, 127.0.0.1 dagi bo'sh port va nginx'da bitta yangi sayt (`qazo-api.45-138-158-60.sslip.io`, Let's Encrypt). 80/443 ni nginx'dan boshqa dastur egallagan bo'lsa, hech narsa o'zgartirmasdan to'xtaydi. `--status`, `--uninstall` ham bor; yangilash uchun skriptni qayta ishga tushiring.
+
+**2. Netlify (Mini App).** Netlify'da *Add new site → Import from Git* → shu repo. Sozlamalar `netlify.toml` da: build `npm run build:frontend`, publish `frontend/dist`, `/api/*` VPS'ga proksi qilinadi.
+
+**3. Ulash.** Netlify manzilini (masalan `https://qazohisob.netlify.app`) skriptni qayta ishga tushirib kiriting — bot menyu tugmasi shu manzilni ochadi.
+
 ## 🤖 Bot buyruqlari
 
 `/start` menyu · `/namoz` bugungi vaqtlar · `/shahar` shaharni tanlash · `/obuna` kunlik xabar · `/qazo` `/qibla` `/masjid` Mini App bo'limlari · `/help`
@@ -94,6 +110,7 @@ So'ng `bot/.env`'da `WEBAPP_URL=<public-url>` qo'ying va botni qayta yoqing.
 | `BOT_DATA_FILE` | bot | `data/subscribers.json` | Bot foydalanuvchilari fayli |
 | `DIGEST_HOUR` / `DIGEST_MINUTE` | bot | `0` / `5` | Kunlik xabar vaqti (Toshkent) |
 | `DIGEST_CATCHUP_UNTIL_HOUR` | bot | `10` | O'tkazib yuborilgan xabarni shu soatgacha yuborish |
+| `HOST` | backend | barcha interfeyslar | `127.0.0.1` — API'ni faqat proksi orqali ochish |
 
 ## 🤖 BotFather sozlamasi
 
